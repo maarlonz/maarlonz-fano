@@ -70,8 +70,11 @@ $('#joinForm').addEventListener('submit', async e => {
   } finally { btn.disabled = false; }
 });
 
+// Identificativo casuale del dispositivo: serve solo a far valere le esclusioni decise dal gestore.
+const DEV = store.get('fano.dev') || [...crypto.getRandomValues(new Uint8Array(16))].map(x => x.toString(16).padStart(2, '0')).join('');
+store.set('fano.dev', DEV);
 async function api(url, data) {
-  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: S.me?.token, ...data }) });
+  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: S.me?.token, dev: DEV, ...data }) });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || 'Errore di rete');
   return j;
@@ -395,7 +398,12 @@ const HANDLERS = {
     if (d.joined) { S.users.set(d.joined.nick, d.joined); if (d.joined.nick !== S.me.nick && !isBlocked(d.joined.nick)) toast(d.joined, 'è appena entrato in piazza 👋', () => openConv(d.joined.nick)); }
     renderPeople(); renderPeoplePins(); renderConvs();
   },
-  // un utente ha eliminato il suo account: sparisce da liste, chat e incontri
+  // messaggio tolto dal gestore
+  del({ id }) {
+    S.piazza = S.piazza.filter(m => m.id !== id); S.dms = S.dms.filter(m => m.id !== id);
+    renderConvs(); renderMessages(true);
+  },
+  // un utente ha eliminato il suo account (o è stato escluso): sparisce da liste, chat e incontri
   gone({ nick }) {
     if (nick === S.me?.nick) return;
     S.users.delete(nick); S.online = S.online.filter(n => n !== nick);
@@ -427,7 +435,7 @@ async function checkSession(gen) {
     await api('/api/join', { nick: S.me.nick, emoji: S.me.emoji });
     setTimeout(() => { if (gen === connGen) connect(); }, 2000);
   } catch (err) {
-    if (/nickname|sessione/i.test(err.message)) logout();
+    if (/nickname|sessione|escluso/i.test(err.message)) { logout(); $('#joinError').textContent = err.message; }
     else setTimeout(() => { if (gen === connGen) connect(); }, 4000);
   }
 }
@@ -498,9 +506,43 @@ function renderConvBar() {
   if (!priv) return;
   const u = S.users.get(c) || { nick: c };
   bar.innerHTML = `${avatarHTML(u)}<div><b>${esc(c)}</b><small>${S.online.includes(c) ? '🟢 Online ora' : u.seen ? `Visto ${ago(u.seen)}` : 'Chat privata'}</small></div>
-    <button type="button" class="block-btn ${blocked ? 'off' : ''}" data-block="${esc(c)}">${blocked ? 'Sblocca' : '🚫 Blocca'}</button>`;
+    <button type="button" class="block-btn ${blocked ? 'off' : ''}" data-block="${esc(c)}">${blocked ? 'Sblocca' : '🚫 Blocca'}</button>${flagHTML('user', '', c)}`;
 }
-$('#convBar').addEventListener('click', e => { const b = e.target.closest('[data-block]'); if (b) toggleBlock(b.dataset.block); });
+$('#convBar').addEventListener('click', e => {
+  if (clickFlag(e)) return;
+  const b = e.target.closest('[data-block]'); if (b) toggleBlock(b.dataset.block);
+});
+
+// Segnalazioni: bandierina su messaggi, persone e incontri; la stessa finestra serve per scrivere al gestore.
+const flagHTML = (kind, id, nick) => `<button type="button" class="flag" data-report="${kind}" data-id="${esc(id)}" data-nick="${esc(nick)}" title="Segnala" aria-label="Segnala ${esc(nick)}">⚑</button>`;
+function clickFlag(e) {
+  const f = e.target.closest('[data-report]'); if (!f) return false;
+  openReport({ kind: f.dataset.report, id: f.dataset.id, nick: f.dataset.nick }); return true;
+}
+let report = null;
+function openReport(r) {
+  report = r;
+  const info = r.kind === 'info', m = r.kind === 'msg' && [...S.piazza, ...S.dms].find(x => x.id === r.id), mt = r.kind === 'meet' && S.meetups.find(x => x.id === r.id);
+  $('#repTitle').textContent = info ? 'Scrivi al gestore' : 'Segnala al gestore';
+  $('#repWhat').textContent = info ? 'Il gestore leggerà il messaggio e potrà risponderti in chat privata.' : m ? `${r.nick}: “${m.text}”` : mt ? `Incontro di ${r.nick}: “${mt.title}”` : `Utente: ${r.nick}`;
+  for (const id of ['#repReasonBox', '#repBlockBox', '#repSos']) $(id).hidden = info;
+  if (!info && isBlocked(r.nick)) $('#repBlockBox').hidden = true;
+  $('#repNoteLabel').textContent = info ? 'Messaggio' : 'Dettagli (facoltativi)';
+  $('#repNote').required = info; $('#repNote').value = ''; $('#repReason').selectedIndex = 0; $('#repBlock').checked = false; $('#repMsg').textContent = '';
+  $('#reportDialog').showModal();
+}
+$('#reportForm').addEventListener('submit', async e => {
+  if (e.submitter?.value !== 'ok') return;
+  e.preventDefault();
+  $('#repSubmit').disabled = true;
+  try {
+    await api('/api/report', { ...report, reason: $('#repReason').value, note: $('#repNote').value });
+    if ($('#repBlock').checked && !isBlocked(report.nick)) HANDLERS.blocks(await api('/api/block', { nick: report.nick, on: true }));
+    $('#reportDialog').close();
+    toast({ nick: report.kind === 'info' ? 'Messaggio inviato' : 'Segnalazione inviata', emoji: '✅' }, report.kind === 'info' ? 'Il gestore lo leggerà appena possibile.' : 'Grazie: la vedrà solo il gestore, non la persona segnalata.');
+  } catch (err) { $('#repMsg').textContent = err.message; }
+  $('#repSubmit').disabled = false;
+});
 
 async function toggleBlock(nick) {
   const on = !isBlocked(nick);
@@ -529,6 +571,7 @@ function renderMessages(scrollIfNear) {
       <div class="bubble" style="--h:${+m.color || 20}">${cont ? '' : `<span class="who">${esc(m.from)}</span>`}${m.loc && !cont ? `<span class="loc" data-lat="${+m.loc.lat}" data-lng="${+m.loc.lng}" data-nick="${esc(m.from)}">📍 ${esc(locLabel(m.loc, !mine))}</span>` : ''}${m.meetup ? '📅 ' : ''}${esc(m.text)}<time>${fmtTime(m.at)}</time>
       ${place ? `<div><span class="place-tag" data-place="${esc(place.id)}">${esc(placeIcon(place))} ${esc(place.name)} →</span></div>` : ''}
       ${m.meetup ? `<div><span class="place-tag" data-meet="${esc(m.meetup)}">Vedi incontro →</span></div>` : ''}</div>
+      ${mine ? '' : flagHTML('msg', m.id, m.from)}
     </div>`;
     prev = m;
   }
@@ -536,6 +579,7 @@ function renderMessages(scrollIfNear) {
   if (!scrollIfNear || near || msgs.at(-1)?.from === S.me.nick) box.scrollTop = box.scrollHeight;
 }
 $('#messages').addEventListener('click', e => {
+  if (clickFlag(e)) return;
   const lc = e.target.closest('.loc'); if (lc) return showArea(+lc.dataset.lat, +lc.dataset.lng, lc.dataset.nick);
   const pl = e.target.closest('[data-place]'); if (pl) return openPlace(pl.dataset.place, true);
   const mt = e.target.closest('[data-meet]'); if (mt) { switchTab('meet'); return; }
@@ -765,6 +809,7 @@ function renderMeetups() {
     const w = fmtWhen(m.when), inside = m.people.includes(S.me.nick);
     const faces = m.people.slice(0, 6).map(n => avatarHTML(S.users.get(n) || { nick: n })).join('');
     return `<li class="meet" style="animation-delay:${i * 50}ms">
+      ${m.by === S.me.nick ? '' : flagHTML('meet', m.id, m.by)}
       <span class="when ${w.soon ? 'soon' : ''}">${w.txt}</span>
       <h4>${esc(m.title)}</h4>
       <div class="where" data-place="${esc(m.place.id)}" data-lat="${m.place.lat}" data-lng="${m.place.lng}">📍 ${esc(m.place.name)} · proposto da ${esc(m.by)}</div>
@@ -777,6 +822,7 @@ function renderMeetups() {
   }).join('') : `<li class="empty"><b>📅</b>Nessun incontro in programma.<br>Scegli un posto sulla mappa e proponi tu il primo!</li>`;
 }
 $('#meetList').addEventListener('click', async e => {
+  if (clickFlag(e)) return;
   const b = e.target.closest('.join-btn');
   if (b) { b.disabled = true; try { await api('/api/meetup/toggle', { id: b.dataset.id }); } catch (err) { toast({ nick: 'Fano Insieme', emoji: '⚠️' }, err.message); } b.disabled = false; return; }
   const w = e.target.closest('.where');
@@ -869,7 +915,7 @@ const TUT = [
   { ico: '📍', g: ['#2f80ed', '#1f8fa3'], tab: 'chat', t: 'La tua zona (facoltativa)', d: 'Puoi mostrare da che zona scrivi, così è più facile trovarsi.',
     pts: ['Nella chat premi "Attiva 📍" e consenti la posizione', 'Mostriamo solo la zona (circa 100 m), mai il punto esatto', 'Se il GPS non va, tocca la mappa per scegliere dove sei', 'Con 🎯 in alto vedi dove sei e i locali più vicini'] },
   { ico: '🛡️', g: ['#19a974', '#f2a541'], t: 'Incontri sicuri', d: 'Qualche regola di buon senso quando vi vedete dal vivo.',
-    pts: ['Incontratevi in luoghi pubblici e frequentati', 'Non condividere indirizzo di casa, telefono o dati personali', 'Avvisa un amico di dove vai e con chi', 'Sii gentile: è una piazza per tutti 🙂'] },
+    pts: ['Incontratevi in luoghi pubblici e frequentati', 'Non condividere indirizzo di casa, telefono o dati personali', 'Avvisa un amico di dove vai e con chi', 'Se qualcuno esagera, bloccalo e premi ⚑ per segnalarlo al gestore'] },
 ];
 let tutI = 0;
 function openTutorial(at = 0) {
@@ -952,7 +998,7 @@ $('#meChip').addEventListener('click', () => {
   const me = S.users.get(S.me.nick) || S.me;
   $('#accNick').textContent = S.me.nick; setAvatar($('#accAvatar'), me);
   $('#accPhotoDel').hidden = !me.av; accMsg('');
-  $('#accountDialog').showModal();
+  $('#accountDialog').returnValue = ''; $('#accountDialog').showModal();
 });
 
 // Foto profilo: ritaglio quadrato al centro, 192×192, JPEG compresso (circa 10-25 KB) prima dell'invio.
@@ -993,6 +1039,7 @@ $('#accPhotoInput').addEventListener('change', async e => {
 });
 $('#accountDialog').addEventListener('close', async () => {
   const v = $('#accountDialog').returnValue;
+  if (v === 'contact') openReport({ kind: 'info' });
   if (v === 'logout') logout();
   if (v !== 'delete') return;
   if (!confirm(`Eliminare per sempre l'account "${S.me.nick}"?\nNickname, messaggi e partecipazioni agli incontri verranno cancellati. Non si può annullare.`)) return;
@@ -1013,6 +1060,6 @@ function logout() {
 fetch('/api/places').then(r => r.json()).then(list => {
   S.places = list; list.forEach(p => S.byId.set(p.id, p));
   countUp(); buildChips();
-  if (S.me) { /* sessione salvata: entra subito */ api('/api/join', { nick: S.me.nick, emoji: S.me.emoji, token: S.me.token }).then(r => { S.me = r; store.set('fano.me', r); setTimeout(enterApp, 1500); }).catch(() => {}); }
+  if (S.me) { /* sessione salvata: entra subito */ api('/api/join', { nick: S.me.nick, emoji: S.me.emoji, token: S.me.token }).then(r => { S.me = r; store.set('fano.me', r); setTimeout(enterApp, 1500); }).catch(err => { $('#joinError').textContent = err.message; }); }
 });
 requestAnimationFrame(moveInk);

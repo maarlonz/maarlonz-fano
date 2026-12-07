@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Gestore · Fano Insieme</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🛡️</text></svg>">
+<style>
+  :root { --bg: #f4efe7; --card: #fffcf7; --soft: #f1e9dd; --text: #1d1a16; --muted: #6f665b; --line: rgba(40,30,20,.12); --accent: #c94f27; --red: #c43030; color-scheme: light dark; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #0b1622; --card: #111e2c; --soft: #1a2b3d; --text: #eef2f6; --muted: #93a3b5; --line: rgba(255,255,255,.1); --accent: #f58a5f; --red: #ff7b7b; } }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, sans-serif; }
+  main { max-width: 780px; margin: 0 auto; padding: 20px 16px 60px; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  h1 { font-size: 25px; margin: 6px 0; }
+  h2 { font-size: 18px; margin: 28px 0 8px; }
+  h2 span { color: var(--muted); font-weight: 400; }
+  button { font: inherit; font-weight: 600; font-size: 14px; color: inherit; border: 0; border-radius: 10px; padding: 9px 12px; background: var(--soft); cursor: pointer; }
+  button.red { color: var(--red); background: color-mix(in srgb, var(--red) 12%, transparent); }
+  button.main { background: var(--accent); color: var(--card); }
+  button:disabled { opacity: .5; }
+  input { font: inherit; font-size: 16px; color: inherit; width: 100%; padding: 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--soft); }
+  form, .card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 14px; margin-top: 8px; }
+  form { max-width: 420px; margin: 12vh auto 0; display: grid; gap: 12px; }
+  .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .grow { flex: 1; min-width: 150px; overflow-wrap: anywhere; }
+  .acts { display: flex; gap: 6px; flex-wrap: wrap; }
+  .card > .acts { margin-top: 10px; }
+  .muted { color: var(--muted); font-size: 13px; }
+  .quote { margin: 8px 0 0; padding: 9px 12px; border-radius: 10px; background: var(--soft); overflow-wrap: anywhere; }
+  .tag { font-size: 12px; font-weight: 700; color: var(--red); }
+  .av { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; font-size: 20px; background: var(--soft); overflow: hidden; flex: none; }
+  .av img { width: 100%; height: 100%; object-fit: cover; }
+  #err { color: var(--red); min-height: 1.5em; }
+</style>
+</head>
+<body>
+<main>
+  <form id="login">
+    <h1>🛡️ Pannello del gestore</h1>
+    <label for="key" class="muted">Chiave (ADMIN_KEY impostata su Render)</label>
+    <input id="key" type="password" autocomplete="current-password" required>
+    <button class="main">Entra</button>
+  </form>
+  <div id="panel" hidden>
+    <header><h1>🛡️ Pannello del gestore</h1><div class="acts"><button id="refresh">Aggiorna</button><button id="exit">Esci</button></div></header>
+    <h2>Segnalazioni e messaggi <span id="nRep"></span></h2><div id="reports"></div>
+    <h2>Iscritti <span id="nUsers"></span></h2><input id="q" placeholder="Cerca un nickname…" aria-label="Cerca"><div id="users"></div>
+    <h2>Ultimi messaggi in Piazza <span id="nMsg"></span></h2><div id="piazza"></div>
+    <h2>Incontri <span id="nMeet"></span></h2><div id="meetups"></div>
+    <h2>Esclusi <span id="nBans"></span></h2><div id="bans"></div>
+  </div>
+  <p id="err" role="alert"></p>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const REASON = { offese: 'Insulti o odio', spam: 'Spam o truffa', molestie: 'Molestie o minacce', contenuti: 'Contenuti inappropriati', minore: 'Potrebbe essere minorenne', falso: "Si finge un'altra persona", altro: 'Altro' };
+const when = t => t ? new Date(t).toLocaleString('it-IT', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—';
+const btn = (action, label, data, red) => `<button class="${red ? 'red' : ''}" data-action="${action}" ${Object.entries(data).map(([k, v]) => `data-${k}="${esc(v)}"`).join(' ')}>${label}</button>`;
+let key = '', st = null;
+try { key = sessionStorage.getItem('fano.admin') || ''; } catch {}
+
+async function call(action, data = {}) {
+  $('#err').textContent = '';
+  try {
+    const r = await fetch('/api/admin', { method: 'POST', body: JSON.stringify({ key, action, ...data }) });
+    const j = await r.json();
+    if (!r.ok) { if (r.status === 401) exit(); throw new Error(j.error); }
+    st = j; try { sessionStorage.setItem('fano.admin', key); } catch {}
+    render(); return true;
+  } catch (e) { $('#err').textContent = e.message || 'Errore di rete'; return false; }
+}
+function exit() { key = ''; try { sessionStorage.removeItem('fano.admin'); } catch {} $('#panel').hidden = true; $('#login').hidden = false; $('#key').value = ''; }
+
+function render() {
+  $('#login').hidden = true; $('#panel').hidden = false;
+  for (const [id, l] of [['nRep', st.reports], ['nUsers', st.users], ['nMsg', st.piazza], ['nMeet', st.meetups], ['nBans', st.bans]]) $('#' + id).textContent = `(${l.length})`;
+  const none = t => `<p class="muted">${t}</p>`;
+  $('#reports').innerHTML = st.reports.map(r => r.kind === 'info'
+    ? `<div class="card"><b>✉️ ${esc(r.by)}</b> <span class="muted">ti ha scritto · ${when(r.at)}</span><p class="quote">${esc(r.note)}</p><div class="acts">${btn('dismiss', 'Archivia', { id: r.id })}</div></div>`
+    : `<div class="card"><span class="tag">${esc(REASON[r.reason])}</span><br><b>${esc(r.nick)}</b> <span class="muted">segnalato da ${esc(r.by)} · ${when(r.at)}${r.priv ? ' · messaggio privato' : r.kind === 'meet' ? ' · incontro' : r.kind === 'user' ? ' · profilo' : ''}${r.exists ? '' : ' · già rimosso'}</span>
+      ${r.text ? `<p class="quote">“${esc(r.text)}”</p>` : ''}${r.note ? `<p class="muted">Nota: ${esc(r.note)}</p>` : ''}
+      <div class="acts">${r.exists && r.kind === 'msg' ? btn('delmsg', 'Togli messaggio', { id: r.target }) : ''}${r.exists && r.kind === 'meet' ? btn('delmeet', 'Togli incontro', { id: r.target }) : ''}${btn('ban', 'Escludi ' + esc(r.nick), { nick: r.nick }, true)}${btn('dismiss', 'Archivia', { id: r.id })}</div></div>`).join('') || none('Nessuna segnalazione.');
+  const q = $('#q').value.trim().toLowerCase();
+  $('#users').innerHTML = st.users.filter(u => u.nick.toLowerCase().includes(q)).sort((a, b) => b.online - a.online || (b.seen || b.since) - (a.seen || a.since)).map(u =>
+    `<div class="card row"><span class="av">${u.av ? `<img src="/api/avatar?nick=${encodeURIComponent(u.nick)}&v=${+u.av}" alt="">` : esc(u.emoji)}</span>
+      <div class="grow"><b>${esc(u.nick)}</b><br><span class="muted">${u.online ? '🟢 online' : 'visto ' + when(u.seen)} · iscritto ${when(u.since)}</span></div>
+      <div class="acts">${u.av ? btn('delphoto', 'Togli foto', { nick: u.nick }) : ''}${btn('ban', 'Escludi', { nick: u.nick }, true)}</div></div>`).join('') || none('Nessun iscritto.');
+  $('#piazza').innerHTML = st.piazza.map(m => `<div class="card row"><div class="grow"><b>${esc(m.from)}</b> <span class="muted">${when(m.at)}</span><br>${esc(m.text)}</div>${btn('delmsg', 'Togli', { id: m.id })}</div>`).join('') || none('Nessun messaggio.');
+  $('#meetups').innerHTML = st.meetups.map(m => `<div class="card row"><div class="grow"><b>${esc(m.title)}</b> @ ${esc(m.place)}<br><span class="muted">${when(m.when)} · di ${esc(m.by)} · ${m.n} partecipanti</span>${m.note ? `<br>${esc(m.note)}` : ''}</div>${btn('delmeet', 'Togli', { id: m.id })}</div>`).join('') || none('Nessun incontro.');
+  $('#bans').innerHTML = st.bans.map(b => `<div class="card row"><div class="grow"><b>${esc(b.nick)}</b> <span class="muted">dal ${when(b.at)}</span></div>${btn('unban', 'Riammetti', { nick: b.nick })}</div>`).join('') || none('Nessuno.');
+}
+const ASK = {
+  ban: d => `Escludere ${d.nick}?\nL'account, i messaggi, la foto e gli incontri vengono cancellati per sempre. Riammettere la persona non li recupera.`,
+  delmsg: () => 'Togliere il messaggio per tutti?', delmeet: () => "Togliere l'incontro per tutti?", delphoto: d => `Togliere la foto di ${d.nick}?`,
+};
+$('#panel').addEventListener('click', async e => {
+  const b = e.target.closest('[data-action]'); if (!b) return;
+  const { action, ...data } = b.dataset;
+  if (ASK[action] && !confirm(ASK[action](data))) return;
+  b.disabled = true; await call(action, data); b.disabled = false;
+});
+$('#q').addEventListener('input', render);
+$('#refresh').addEventListener('click', () => call('state'));
+$('#exit').addEventListener('click', exit);
+$('#login').addEventListener('submit', e => { e.preventDefault(); key = $('#key').value.trim(); call('state'); });
+if (key) call('state');
+</script>
+</body>
+</html>

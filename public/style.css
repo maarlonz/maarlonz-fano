@@ -467,6 +467,21 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round
 .acc-photo-actions button { padding: 5px 10px; border-radius: 9px; font-size: 12.5px; font-weight: 600; background: var(--surface-2); }
 .acc-photo-actions button:last-child { color: var(--muted); }
 .acc-head .acc-msg { margin: 6px 0 0; font-size: 12.5px; color: var(--accent); min-height: 0; }
+a.acc-btn { color: inherit; text-decoration: none; }
+/* segnalazioni */
+.join-legal { font-size: 12px; opacity: .8; margin: 8px 0 0; line-height: 1.4; }
+.join-legal a { color: inherit; }
+.flag { flex: none; align-self: center; width: 32px; height: 32px; border-radius: 10px; display: grid; place-items: center; font-size: 15px; color: var(--muted); opacity: .5; transition: opacity .2s, background .2s, color .2s; }
+.flag:hover, .flag:focus-visible { opacity: 1; color: #d63c3c; background: color-mix(in srgb, #d63c3c 12%, transparent); }
+.conv-bar .flag { align-self: auto; }
+.meet .flag { position: absolute; top: 8px; right: 8px; }
+.rep-what { margin: 0; padding: 10px 12px; border-radius: 12px; background: var(--surface-2); font-size: 14px; line-height: 1.4; overflow-wrap: anywhere; max-height: 110px; overflow-y: auto; }
+.dialog label.rep-check { flex-direction: row; align-items: center; gap: 9px; font-size: 14px; color: var(--text); }
+.rep-check input { width: 18px; height: 18px; accent-color: var(--accent); }
+.rep-sos { margin: 0; font-size: 13px; color: var(--muted); }
+.rep-sos a { color: var(--accent); font-weight: 700; }
+#reportDialog .acc-msg { margin: 0; font-size: 13px; color: #d63c3c; }
+#reportDialog .acc-msg:empty { display: none; }
 /* foto profilo al posto dell'emoji */
 .avatar.img { overflow: hidden; padding: 0; }
 .avatar.img img { width: 100%; height: 100%; object-fit: cover; display: block; }

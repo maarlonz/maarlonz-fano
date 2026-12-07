@@ -40,6 +40,7 @@
         <button type="submit" class="btn-primary" id="joinBtn"><span>Entra</span><svg viewBox="0 0 24 24" width="20" height="20"><path d="M5 12h14M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
       </div>
       <p class="join-hint">Niente email, niente password. Solo un nickname.</p>
+      <p class="join-legal">Entrando dichiari di avere almeno 18 anni e accetti le <a href="privacy.html#regole" target="_blank" rel="noopener">regole</a> e la <a href="privacy.html" target="_blank" rel="noopener">privacy</a>.</p>
       <button type="button" class="how-link" id="introHelp">Come funziona? Guarda il tutorial →</button>
       <p class="join-error" id="joinError" role="alert"></p>
     </form>
@@ -161,6 +162,8 @@
       </div>
     </div>
     <input type="file" id="accPhotoInput" accept="image/*" hidden>
+    <button value="contact" class="acc-btn">✉️ Scrivi al gestore<small>Problemi, richieste sui tuoi dati, suggerimenti.</small></button>
+    <a class="acc-btn" href="privacy.html" target="_blank" rel="noopener">📄 Regole e privacy<small>Cosa salviamo e come comportarsi.</small></a>
     <button value="logout" class="acc-btn">🚪 Esci<small>Il nickname resta tuo: rientri quando vuoi.</small></button>
     <button value="delete" class="acc-btn danger">🗑️ Elimina il mio account<small>Cancella per sempre nickname, messaggi e partecipazioni agli incontri.</small></button>
     <div class="dialog-actions"><button value="cancel" class="btn-ghost">Chiudi</button></div>
@@ -186,6 +189,35 @@
     <div class="dialog-actions">
       <button value="cancel" formnovalidate class="btn-ghost">Annulla</button>
       <button value="ok" class="btn-primary sm" id="meetSubmit">Pubblica</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Modale segnalazione / messaggio al gestore -->
+<dialog id="reportDialog" class="dialog">
+  <form method="dialog" id="reportForm">
+    <h3 id="repTitle">Segnala</h3>
+    <p class="rep-what" id="repWhat"></p>
+    <label id="repReasonBox">Motivo
+      <select id="repReason">
+        <option value="offese">Insulti o odio</option>
+        <option value="molestie">Molestie o minacce</option>
+        <option value="contenuti">Contenuti o foto inappropriati</option>
+        <option value="minore">Potrebbe essere minorenne</option>
+        <option value="falso">Si finge un'altra persona</option>
+        <option value="spam">Spam o truffa</option>
+        <option value="altro">Altro</option>
+      </select>
+    </label>
+    <label><span id="repNoteLabel">Dettagli (facoltativi)</span>
+      <textarea id="repNote" maxlength="400" rows="3"></textarea>
+    </label>
+    <label class="rep-check" id="repBlockBox"><input type="checkbox" id="repBlock"> <span>Blocca anche questa persona</span></label>
+    <p class="rep-sos" id="repSos">In caso di pericolo immediato chiama il <a href="tel:112">112</a>.</p>
+    <p class="acc-msg" id="repMsg" role="alert"></p>
+    <div class="dialog-actions">
+      <button value="cancel" formnovalidate class="btn-ghost">Annulla</button>
+      <button value="ok" class="btn-primary sm" id="repSubmit">Invia</button>
     </div>
   </form>
 </dialog>

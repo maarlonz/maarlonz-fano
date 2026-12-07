@@ -20,3 +20,8 @@ Il tunnel trattiene lo streaming (SSE), quindi il client passa da solo al long-p
 I locali vengono da OpenStreetMap (`data/osm.json`, query Overpass). Dopo aver riscaricato `osm.json`:
     python build_places.py
 I luoghi storici con descrizione sono nella lista `STORIA` di `build_places.py`.
+
+## Moderazione e privacy
+- Pannello del gestore: `/admin.html`, attivo solo con la variabile `ADMIN_KEY` (almeno 12 caratteri).
+- `OWNER_NAME` e `OWNER_CONTACT` (facoltative) compaiono in `/privacy.html` come titolare e contatto.
+- Se cambia cosa viene salvato o per quanto, aggiornare `public/privacy.html`.

@@ -43,7 +43,7 @@ function storeAvatar(key, img) {
   return p.catch(e => console.error('Salvataggio foto fallito:', e.message));
 }
 
-let db = { users: {}, piazza: [], dms: [], meetups: [] };
+let db = { users: {}, piazza: [], dms: [], meetups: [], reports: [], bans: [] };
 async function loadDb() {
   for (let i = 1; ; i++) {
     try {
@@ -131,6 +131,49 @@ setInterval(() => {
     const u = byToken(t); if (u && !clients.has(t)) goneOffline(u);
   }
 }, 5000);
+// ---------- moderazione ----------
+// Il pannello /admin.html funziona solo se su Render è impostata ADMIN_KEY (almeno 12 caratteri).
+const ADMIN_KEY = envClean(process.env.ADMIN_KEY);
+const sha = x => crypto.createHash('sha256').update(String(x)).digest();
+const adminFails = new Map(); // ip -> tentativi sbagliati nell'ultima ora
+const REASONS = ['offese', 'spam', 'molestie', 'contenuti', 'minore', 'falso', 'altro'];
+const REPORT_TTL = 90 * 86400e3; // le segnalazioni si cancellano da sole dopo 90 giorni
+const recent = (map, key, ms) => (map.get(key) || []).filter(t => Date.now() - t < ms);
+
+// Toglie un utente con messaggi, foto e partecipazioni (eliminazione volontaria o esclusione).
+function removeUser(u) {
+  delete db.users[u.nick.toLowerCase()];
+  db.piazza = db.piazza.filter(m => m.from !== u.nick);
+  db.dms = db.dms.filter(m => m.from !== u.nick && m.to !== u.nick);
+  db.meetups.forEach(m => { m.people = m.people.filter(n => n !== u.nick); });
+  db.meetups = db.meetups.filter(m => m.people.length);
+  for (const o of Object.values(db.users)) if (o.blocked) o.blocked = o.blocked.filter(n => n !== u.nick);
+  if (avatars.has(u.nick.toLowerCase())) storeAvatar(u.nick.toLowerCase(), null);
+  for (const c of clients.get(u.token) || []) c.end();
+  clients.delete(u.token); pollers.delete(u.token);
+  save(); broadcast('gone', { nick: u.nick });
+}
+function removeMeetup(id) {
+  if (!db.meetups.some(m => m.id === id)) return;
+  db.meetups = db.meetups.filter(m => m.id !== id);
+  for (const m of db.piazza.filter(m => m.meetup === id)) removeMessage(m.id);
+  save(); broadcast('meetup', { id, deleted: true });
+}
+function removeMessage(id) {
+  const dm = db.dms.find(m => m.id === id);
+  db.piazza = db.piazza.filter(m => m.id !== id); db.dms = db.dms.filter(m => m.id !== id);
+  save(); emit('del', { id }, dm ? [dm.from, dm.to] : null);
+}
+// Pulizia periodica: segnalazioni vecchie, posizioni scadute, indirizzi IP usati per i limiti.
+setInterval(() => {
+  const now = Date.now(); let changed = false;
+  const keep = db.reports.filter(x => now - x.at < REPORT_TTL);
+  if (keep.length !== db.reports.length) { db.reports = keep; changed = true; }
+  for (const u of Object.values(db.users)) if (u.loc && !freshLoc(u)) { delete u.loc; changed = true; }
+  for (const map of [joinHits, adminFails]) for (const ip of map.keys()) if (!recent(map, ip, 3600e3).length) map.delete(ip);
+  if (changed) save();
+}, 10 * 60e3);
+
 function json(res, code, obj) {
   res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
   res.end(JSON.stringify(obj));
@@ -161,6 +204,9 @@ const routes = {
     if (!/^[\p{L}\p{N}_.\- ]{3,20}$/u.test(nick)) return json(res, 400, { error: 'Nickname: 3-20 caratteri, lettere, numeri, _ . -' });
     const key = nick.toLowerCase();
     const ex = db.users[key];
+    const dev = /^[0-9a-f-]{16,40}$/.test(b.dev) ? b.dev : null;
+    if (db.bans.some(x => (b.token && x.token === b.token) || (dev && x.dev === dev))) return json(res, 403, { error: 'Il gestore ti ha escluso da Fano Insieme.', banned: true });
+    if (!ex && db.bans.some(x => x.key === key)) return json(res, 409, { error: 'Nickname non disponibile, scegline un altro.' });
     if (ex && ex.token !== b.token) return json(res, 409, { error: 'Nickname già preso, scegline un altro!' });
     if (!ex) {
       const ip = ipOf(req), now = Date.now();
@@ -172,6 +218,7 @@ const routes = {
     const keep = typeof b.token === 'string' && /^[0-9a-f]{36}$/.test(b.token) && !byToken(b.token) ? b.token : null;
     const u = ex || { nick, token: keep || crypto.randomBytes(18).toString('hex'), color: Math.floor(Math.random() * 360), since: Date.now() };
     if (b.emoji) u.emoji = clean(b.emoji, 4);
+    if (dev) u.dev = dev;
     const isNew = !ex;
     db.users[key] = u; save();
     if (isNew || b.emoji) broadcast('user', pub(u));
@@ -209,16 +256,69 @@ const routes = {
   // Eliminazione dell'account: via utente, messaggi, messaggi privati e partecipazioni agli incontri.
   'POST /api/leave': async (req, res) => {
     const b = await body(req); const u = auth(b, res, true); if (!u) return;
-    delete db.users[u.nick.toLowerCase()];
-    db.piazza = db.piazza.filter(m => m.from !== u.nick);
-    db.dms = db.dms.filter(m => m.from !== u.nick && m.to !== u.nick);
-    db.meetups.forEach(m => { m.people = m.people.filter(n => n !== u.nick); });
-    db.meetups = db.meetups.filter(m => m.people.length);
-    for (const o of Object.values(db.users)) if (o.blocked) o.blocked = o.blocked.filter(n => n !== u.nick);
-    if (avatars.has(u.nick.toLowerCase())) storeAvatar(u.nick.toLowerCase(), null);
-    for (const r of clients.get(u.token) || []) r.end();
-    clients.delete(u.token); pollers.delete(u.token);
-    save(); broadcast('gone', { nick: u.nick }); json(res, 200, { ok: true });
+    removeUser(u); json(res, 200, { ok: true });
+  },
+  // Segnalazioni. Il testo del messaggio lo copia il server: chi segnala non può inventarlo.
+  'POST /api/report': async (req, res) => {
+    const b = await body(req); const u = auth(b, res, true); if (!u) return;
+    if (db.reports.filter(x => x.by === u.nick && Date.now() - x.at < 3600e3).length >= 10)
+      return json(res, 429, { error: 'Hai già inviato molte segnalazioni, riprova più tardi.' });
+    const rep = { id: crypto.randomUUID(), at: Date.now(), by: u.nick, kind: b.kind, note: clean(b.note, 400),
+      reason: REASONS.includes(b.reason) ? b.reason : 'altro' };
+    if (b.kind === 'msg') {
+      const m = db.piazza.find(x => x.id === b.id) || db.dms.find(x => x.id === b.id && (x.from === u.nick || x.to === u.nick));
+      if (!m) return json(res, 404, { error: 'Questo messaggio non c\'è più.' });
+      Object.assign(rep, { target: m.id, nick: m.from, text: m.text, priv: !!m.to });
+    } else if (b.kind === 'meet') {
+      const m = db.meetups.find(x => x.id === b.id);
+      if (!m) return json(res, 404, { error: 'Questo incontro non c\'è più.' });
+      Object.assign(rep, { target: m.id, nick: m.by, text: `${m.title} @ ${m.place.name}${m.note ? ' — ' + m.note : ''}` });
+    } else if (b.kind === 'user') {
+      const o = db.users[String(b.nick || '').toLowerCase()];
+      if (!o) return json(res, 404, { error: 'Utente non trovato' });
+      rep.nick = o.nick;
+    } else if (b.kind === 'info') {
+      if (!rep.note) return json(res, 400, { error: 'Scrivi il messaggio per il gestore.' });
+      rep.nick = null;
+    } else return json(res, 400, { error: 'Richiesta non valida' });
+    if (rep.nick === u.nick) return json(res, 400, { error: 'Non puoi segnalare te stesso.' });
+    const same = x => x.by === rep.by && x.kind === rep.kind && x.nick === rep.nick && x.target === rep.target;
+    if (b.kind !== 'info') db.reports = db.reports.filter(x => !same(x)); // la stessa segnalazione si aggiorna, non si ripete
+    db.reports.push(rep); db.reports = db.reports.slice(-500);
+    save(); json(res, 200, { ok: true });
+  },
+  // Dati del titolare mostrati nella pagina privacy (variabili OWNER_NAME e OWNER_CONTACT su Render).
+  'GET /api/info': (req, res) => json(res, 200, { owner: clean(process.env.OWNER_NAME, 100), contact: clean(process.env.OWNER_CONTACT, 120) }),
+  'POST /api/admin': async (req, res) => {
+    const b = await body(req), ip = ipOf(req), fails = recent(adminFails, ip, 3600e3);
+    if (ADMIN_KEY.length < 12) return json(res, 503, { error: 'Pannello non attivo: imposta ADMIN_KEY su Render (almeno 12 caratteri).' });
+    if (fails.length >= 10) return json(res, 429, { error: 'Troppi tentativi sbagliati, riprova tra un\'ora.' });
+    if (!crypto.timingSafeEqual(sha(envClean(b.key)), sha(ADMIN_KEY))) {
+      adminFails.set(ip, [...fails, Date.now()]);
+      return json(res, 401, { error: 'Chiave sbagliata.' });
+    }
+    const key = String(b.nick || '').toLowerCase(), u = db.users[key];
+    if (b.action === 'dismiss') { db.reports = db.reports.filter(x => x.id !== b.id); save(); }
+    if (b.action === 'delmsg') removeMessage(b.id);
+    if (b.action === 'delmeet') removeMeetup(b.id);
+    if (b.action === 'delphoto' && u) { await storeAvatar(key, null); u.av = 0; save(); broadcast('user', pub(u)); }
+    if (b.action === 'ban' && key) {
+      const nick = u?.nick || clean(b.nick, 20);
+      db.bans = db.bans.filter(x => x.key !== key);
+      db.bans.push({ key, nick, token: u?.token, dev: u?.dev, at: Date.now() });
+      for (const m of db.meetups.filter(m => m.by === nick)) removeMeetup(m.id);
+      if (u) removeUser(u);
+      db.reports = db.reports.filter(x => x.nick !== nick); save();
+    }
+    if (b.action === 'unban') { db.bans = db.bans.filter(x => x.key !== key); save(); }
+    json(res, 200, {
+      reports: [...db.reports].reverse().map(x => ({ ...x, exists: x.kind === 'msg' ? [...db.piazza, ...db.dms].some(m => m.id === x.target)
+        : x.kind === 'meet' ? db.meetups.some(m => m.id === x.target) : !!db.users[String(x.nick).toLowerCase()] })),
+      users: Object.values(db.users).map(x => ({ ...pub(x), loc: undefined, online: isOnline(x.token) })),
+      piazza: db.piazza.slice(-100).reverse().map(m => ({ id: m.id, from: m.from, text: m.text, at: m.at })),
+      meetups: db.meetups.map(m => ({ id: m.id, title: m.title, note: m.note, by: m.by, when: m.when, place: m.place.name, n: m.people.length })),
+      bans: db.bans.map(x => ({ nick: x.nick, at: x.at })),
+    });
   },
   // Foto profilo: il telefono la ritaglia a 192×192 e la manda come JPEG/WebP/PNG in base64 (max ~50 KB).
   'POST /api/avatar': async (req, res) => {
